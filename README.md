@@ -4,6 +4,13 @@ BoliBridge helps workers and employers discuss wages, hours, and payment schedul
 
 ## Run with Docker
 
+The backend includes server-side voices for English, Hindi, Kannada, Gujarati,
+Tamil and Malayalam.
+Model attribution and license files are in `backend/voices`. Speech playback
+and the scripted demo work without provider keys. Free-form live translation
+uses the configured Gemini or Groq provider. Microphone recognition depends
+on the browser and device; typed input is available for every language.
+
 Start Docker Desktop with Linux containers enabled, or use Docker Engine with Docker Compose. Open a terminal in the project root, alongside `docker-compose.yml`.
 
 For live translation, put your provider keys in `backend/.env`. On a fresh checkout, create the file from the template with the following PowerShell command. It preserves an existing configuration.

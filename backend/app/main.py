@@ -17,7 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 import httpx
 from dotenv import load_dotenv
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
+from typing import Literal
 from sqlalchemy import select, text as sql
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -28,9 +29,10 @@ load_dotenv()
 
 from . import database as store
 from .engine import Confirmation, Correction, Draft, Setup, Terms, Turn, view
-from .providers import interpret, samples
+from .engine import Language
+from .providers import LANGUAGES, answer_record, interpret, samples
 from .tasks import task_routes
-from .wage import clarified_amount
+from .wage import ACK, RATE_REPLY, clarified_amount, selected_wage
 from .speech import neural_audio, synthesize
 
 log = logging.getLogger("bolibridge")
@@ -123,7 +125,7 @@ def config():
     selected=os.getenv("AI_PROVIDER","").strip().lower()
     provider=("Gemini → Groq fallback" if selected not in {"gemini","groq"} and os.getenv("GEMINI_API_KEY","").strip() and os.getenv("GROQ_API_KEY","").strip()
               else selected or ("gemini" if os.getenv("GEMINI_API_KEY","").strip() else "groq" if os.getenv("GROQ_API_KEY","").strip() else None))
-    return {"live":live(), "provider":provider, "speech":bool(os.getenv("GEMINI_API_KEY","").strip()), "languages":["hi","kn","en"]}
+    return {"live":live(), "provider":provider, "speech":bool(os.getenv("GEMINI_API_KEY","").strip()), "languages":list(LANGUAGES)}
 
 
 class SpeechRequest(BaseModel):
@@ -145,9 +147,9 @@ def wav_pcm(pcm: bytes, sample_rate: int = 24000) -> bytes:
 
 @app.post("/api/speak")
 async def speak(data: SpeechRequest, who=Depends(owner)):
-    if data.language not in {"hi", "kn", "en"} or not data.text.strip() or len(data.text) > 1200:
+    if data.language not in LANGUAGES or not data.text.strip() or len(data.text) > 1200:
         raise HTTPException(422, "Speech text or language is invalid.")
-    if data.language in {"hi","kn","en"}:
+    if data.language in LANGUAGES:
         try:
             wav = await asyncio.to_thread(neural_audio, data.text, data.language)
             return Response(wav, media_type="audio/wav", headers={"X-Speech-Engine":f"piper-{data.language}"})
@@ -248,13 +250,36 @@ async def message(cid: str, data: Turn, who=Depends(owner)):
                 "recorded_terms": draft.fields, "unresolved": draft.issues,
                 "clarification_shown": view(draft)["question"].get(source),
             }}
-        result = await interpret(draft.mode, speaker, data.text.strip(), source, target, draft.workplace_category, history)
+        text = data.text.strip()
+        chosen = selected_wage(draft.issues, text) if speaker == "employer" else None
+        rate_reply = RATE_REPLY.fullmatch(text)
+        if chosen is not None:
+            translated = (ACK[target] + ", " if rate_reply[1] else "") + rate_reply[2]
+            if "₹" in text or re.search(r"rupees?|रुपये|रुपए", text, re.I):
+                translated = translated.replace(rate_reply[2], "₹" + rate_reply[2])
+            result = {"translation":translated, "fields":{"daily_wage":chosen}, "localized":{}, "uncertain":[]}
+        else:
+            result = await interpret(draft.mode, speaker, text, source, target, draft.workplace_category, history)
         turn_id = uuid4().hex
+        if speaker == "worker":
+            # Keep negotiation in the transcript; only self-identification is a worker-supplied term.
+            for group in ("fields", "localized"):
+                result[group] = {k:v for k,v in result[group].items() if k == "worker_name"}
+            result["uncertain"] = [k for k in result["uncertain"] if k == "worker_name"]
         if speaker == "employer" and "daily_wage" not in draft.fields:
             amount = clarified_amount(draft.messages, data.text)
             if amount and result["fields"].get("daily_wage") in (None, float(amount), amount):
                 result["fields"].update(daily_wage=amount, currency="INR")
                 result["uncertain"] = [k for k in result["uncertain"] if k not in {"daily_wage", "currency"}]
+        # An acknowledged numeric counteroffer classified as a wage can revise
+        # the rate immediately. Other fields still use normal conflict checks.
+        if (speaker == "employer" and rate_reply and rate_reply[1]
+                and str(result["fields"].get("daily_wage", "")).replace(".", "", 1).isdigit()
+                and float(result["fields"]["daily_wage"]) == float(rate_reply[2].replace(",", ""))
+                and "daily_wage" not in result["uncertain"]):
+            chosen = float(rate_reply[2].replace(",", ""))
+        if chosen is not None:
+            draft.apply({"daily_wage":chosen}, [], result["localized"], turn_id, correction=True)
         draft.apply(result["fields"], result["uncertain"], result["localized"], turn_id)
         draft.messages.append({"id":turn_id,"speaker":speaker,"source_language":source,"target_language":target,
                                "original_text":data.text,"translated_text":result["translation"],"created_at":datetime.now(timezone.utc).isoformat()})
@@ -267,6 +292,8 @@ async def correct(cid: str, data: Correction, who=Depends(owner)):
     async with item["lock"]:
         draft = item["draft"]
         draft.check(data.revision)
+        if data.field != "worker_name" and data.speaker != "employer":
+            raise HTTPException(403, "Only the employer can enter employment terms.")
         if data.field not in Terms.model_fields:
             raise HTTPException(422, "Choose an employment field.")
         draft.apply({data.field:data.value}, [], {}, "participant correction", True)
@@ -318,6 +345,19 @@ def agreements(who=Depends(owner)):
 def agreement(key: str, who=Depends(owner)):
     with Session(store.engine) as db:
         return store.owned(db,store.Agreement,key,who).data
+
+
+class RecordQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    language: Language
+
+
+@app.post("/api/agreements/{key}/questions")
+async def ask_record(key: str, data: RecordQuestion, who=Depends(owner)):
+    record = agreement(key, who)
+    if not live():
+        raise HTTPException(503, "Live record assistant is unavailable.")
+    return {"answer": await answer_record(data.question, data.language, record["summary"].get(data.language) or record["summary"]["en"])}
 
 
 @app.delete("/api/agreements/{key}")

@@ -29,6 +29,20 @@ def send(api,d,speaker,text):
     return r.json()
 
 
+def test_worker_cannot_set_employer_wage(api):
+    draft = api.post("/api/conversations", json={"worker_language":"en", "employer_language":"hi"}).json()
+    line = "The daily wage will be 900 rupees."
+    draft = send(api, draft, "worker", line)
+    assert draft["messages"][-1]["translated_text"]
+    assert "daily_wage" not in draft["fields"] and "currency" not in draft["fields"]
+    draft = send(api, draft, "worker", "Come at 8 AM, work until 5 PM, and your daily wage will be "+chr(0x20b9)+"800.")
+    assert not draft["fields"]
+    response = api.patch(f"/api/conversations/{draft['id']}/terms",json={"speaker":"worker","field":"start_time","value":"07:30","revision":draft["revision"]})
+    assert response.status_code == 403
+    draft = send(api, draft, "employer", line)
+    assert draft["fields"]["daily_wage"] == 900
+
+
 def ready(api):
     d = api.post("/api/conversations",json={}).json()
     for line in d["samples"]:
@@ -90,7 +104,7 @@ def test_revision_and_consent(api):
     d=send(api,d,"employer","The daily wage will be 900 rupees.")
     assert "daily_wage" in d["issues"] and d["fields"]["daily_wage"]==800
     assert confirm(api,old,"worker").status_code==409
-    d=api.patch(f"/api/conversations/{d['id']}/terms",json={"field":"daily_wage","value":"900","revision":d["revision"]}).json()
+    d=api.patch(f"/api/conversations/{d['id']}/terms",json={"speaker":"employer","field":"daily_wage","value":"900","revision":d["revision"]}).json()
     assert d["fields"]["daily_wage"]==900 and not any(d["confirmed"].values()) and not d["issues"]
     d=confirm(api,d,"worker").json()
     d=confirm(api,d,"employer").json()
@@ -105,10 +119,23 @@ def test_revision_and_consent(api):
     assert api.get("/api/agreements").json()==[]
 
 
+@pytest.mark.parametrize("reply", ["okk 1000", "1000"])
+def test_employer_answers_wage_conflict(api, monkeypatch, reply):
+    d = ready(api)
+    async def new_offer(*args):
+        return {"translation":"1000 per day", "fields":{"daily_wage":1000}, "localized":{}, "uncertain":[]}
+    monkeypatch.setattr("app.main.interpret", new_offer)
+    d = send(api, d, "employer", "1000 per day")
+    assert d["fields"]["daily_wage"] == 800 and "daily_wage" in d["issues"]
+    d = send(api, d, "employer", reply)
+    assert d["fields"]["daily_wage"] == 1000 and "daily_wage" not in d["issues"]
+    assert d["sources"]["daily_wage"] == d["messages"][-1]["id"]
+
+
 @pytest.mark.parametrize(("key","value"),[("daily_wage","-1"),("daily_wage","NaN"),("start_time","25:10"),("end_time","09:70")])
 def test_invalid(api,key,value):
     d=ready(api)
-    r=api.patch(f"/api/conversations/{d['id']}/terms",json={"field":key,"value":value,"revision":d["revision"]})
+    r=api.patch(f"/api/conversations/{d['id']}/terms",json={"speaker":"employer","field":key,"value":value,"revision":d["revision"]})
     assert r.status_code==422
     assert api.get("/api/conversations/"+d["id"]).json()["revision"]==d["revision"]
 

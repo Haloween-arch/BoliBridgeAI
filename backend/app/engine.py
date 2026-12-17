@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from fastapi import HTTPException
 
-Language = Literal["hi", "kn", "en"]
+from . import indic
+
+Language = Literal["hi", "kn", "en", "gu", "ta", "ml"]
 Role = Literal["worker", "employer"]
 Category = Literal["Construction", "Manufacturing", "Logistics", "Agriculture", "Domestic work", "General workplace"]
 REQUIRED = ("daily_wage", "start_time", "end_time", "payment_frequency")
@@ -57,6 +59,7 @@ class Confirmation(BaseModel):
 
 
 class Correction(BaseModel):
+    speaker: Role
     field: str
     value: str = Field(min_length=1, max_length=1500)
     revision: int
@@ -118,11 +121,11 @@ class Draft(Setup):
     def confirm(self, data):
         self.check(data.revision)
         answer = data.response.casefold().strip(" .!?।")
-        if answer in {"no","change the amount","नहीं","नही","ಇಲ್ಲ"}:
+        if answer in {"no","change the amount","नहीं","नही","ಇಲ್ಲ","ના","இல்லை","ഇല്ല"}:
             self.revise()
             self.issues["daily_wage" if answer == "change the amount" else "review"] = "A participant requested a correction."
             return
-        if answer not in {"yes","correct","confirm","हाँ","हां","सही है","ಹೌದು","ಸರಿ"}:
+        if answer not in {"yes","correct","confirm","हाँ","हां","सही है","ಹೌದು","ಸರಿ","હા","ஆம்","ஆமாம்","അതെ"}:
             raise HTTPException(422, "Please repeat yes or no, or enter a correction.")
         if self.missing() or self.issues:
             raise HTTPException(409, "Resolve the missing or disputed terms first.")
@@ -195,5 +198,21 @@ def view(draft):
     elif missing:
         question["en"] = {"daily_wage":"What is the daily wage?", "start_time":"What time does work start?",
                           "end_time":"What time does work end?", "payment_frequency":"How often will the worker be paid?"}[missing[0]]
+    for lang in indic.NAMES:
+        labels = dict(zip(indic.FIELD_KEYS, indic.FIELD_NAMES[lang].split("|")))
+        lines = []
+        for key, label in labels.items():
+            value = draft.fields.get(key)
+            if key not in {"daily_wage","start_time","end_time","overtime_rate","currency"}:
+                value = draft.localized.get(key, {}).get(lang) or value
+            if value == "Every Saturday":
+                value = indic.SATURDAY[lang]
+            if key == "daily_wage" and value is not None and draft.fields.get("currency") == "INR":
+                value = f"₹{value}"
+            lines.append(f"{label}: {value if value is not None else indic.UNSPECIFIED[lang]}")
+        summary[lang] = "\n".join(lines)
+        if draft.issues or missing:
+            key = next(iter(draft.issues), None) or missing[0]
+            question[lang] = indic.ASK[lang] + ": " + labels.get(key, labels["start_time"]+" / "+labels["end_time"]) + "?"
     return {**draft.model_dump(), "missing": missing, "question": question, "summary": summary,
             "eligible": not (missing or draft.issues) and all(draft.confirmed.values()) and all(draft.consent.values())}

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowLeftRight, AudioLines, BriefcaseBusiness, Building2, ChevronDown, Languages, Mic, Play, ShieldCheck, Volume2 } from 'lucide-react'
 import './style.css'
 
-type Language = 'hi' | 'kn' | 'en'
+import type {Lang as Language} from './data'
 type HomeProps = {
   live: boolean
   busy: boolean
@@ -11,6 +11,9 @@ type HomeProps = {
 }
 
 const languages = {
+  gu: { name:'Gujarati', native:'ગુજરાતી', initial:'ગ' },
+  ta: { name:'Tamil', native:'தமிழ்', initial:'த' },
+  ml: { name:'Malayalam', native:'മലയാളം', initial:'മ' },
   en: { name: 'English', native: 'English', initial: 'A' },
   hi: { name: 'Hindi', native: 'हिन्दी', initial: 'अ' },
   kn: { name: 'Kannada', native: 'ಕನ್ನಡ', initial: 'ಕ' },

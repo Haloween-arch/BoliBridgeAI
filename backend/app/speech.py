@@ -18,7 +18,8 @@ _callback = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, ct.c_int, ct.c_void_p)
 def _neural_voice(language):
     from piper import PiperVoice
     filename = {"hi":"hi_IN-rohan-medium.onnx", "kn":"kn_IN-google-medium.onnx",
-                "en":"en_US-lessac-medium.onnx"}[language]
+                "en":"en_US-lessac-medium.onnx","gu":"gu_IN-google-medium.onnx",
+                "ml":"ml_IN-arjun-medium.onnx","ta":"ta_IN-google-medium.onnx"}[language]
     model = Path(__file__).resolve().parents[1] / "voices" / filename
     return PiperVoice.load(str(model))
 
